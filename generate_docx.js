@@ -11,309 +11,246 @@ const FONT_BODY_EN = "Times New Roman";
 const FONT_HEADING_CN = "SimHei";
 const FONT_HEADING_EN = "Times New Roman";
 const SIZE_BODY = 24;       // Xiao Si 12pt
-const SIZE_HEADING = 24;    // Xiao Si 12pt
+const SIZE_HEADING = 24;
 const SIZE_TITLE = 44;      // Er Hao 22pt
 const COLOR_BLACK = "000000";
 const LINE_SPACING = 360;   // 1.5x for contracts
-const INDENT_FIRST = 480;   // 2-char
+const INDENT_FIRST = 480;
 
 // --- Read sanitized text ---
-const rawText = fs.readFileSync("D:/Dev/projects/ai_intro_final/_work/sanitized_contract_text.md", "utf-8");
+const raw = fs.readFileSync("D:/Dev/projects/ai_intro_final/_work/sanitized_contract_text.md", "utf-8");
 
-// --- Parse into sections ---
-function parseContract(text) {
-  const lines = text.split("\n");
-  // Remove "# Page N" markers and standalone page numbers
-  const clean = [];
-  for (const line of lines) {
-    const s = line.trim();
-    if (/^# Page \d+$/.test(s)) continue;
-    if (/^\d{1,2}$/.test(s)) continue;
-    clean.push(s);
-  }
-
-  // Identify sections
-  const mainBody = [];
-  const schedule1 = [];
-  const schedule2 = [];
-  let current = mainBody;
-  let inSchedule = false;
-
-  for (const line of clean) {
-    if (line === "Schedule 1") {
-      current = schedule1;
-      inSchedule = true;
-      schedule1.push("SCHEDULE 1");
-      continue;
-    }
-    if (line === "Schedule 2") {
-      current = schedule2;
-      inSchedule = true;
-      schedule2.push("SCHEDULE 2");
-      continue;
-    }
-    if (line === "Professional Ethics Requirements" && inSchedule && current === schedule1) {
-      schedule1.push(line);
-      continue;
-    }
-    if (line === "Processing of Personal Information" && inSchedule && current === schedule2) {
-      schedule2.push(line);
-      continue;
-    }
-    current.push(line);
-  }
-
-  return { mainBody, schedule1, schedule2 };
+// --- Step 1: Clean raw lines ---
+const rawLines = raw.split("\n");
+const clean = [];
+for (const line of rawLines) {
+  const s = line.trim();
+  if (/^# Page \d+$/.test(s)) continue;  // page markers
+  if (/^\d{1,2}$/.test(s)) continue;      // standalone page numbers
+  clean.push(s);
 }
 
-const { mainBody, schedule1, schedule2 } = parseContract(rawText);
+// --- Step 2: Merge broken paragraphs ---
+// A "new paragraph" starts when:
+// - Clause heading: /^\d+\.\s/
+// - Sub-clause: /^[a-z]\)\s/
+// - Schedule header
+// - Blank line (explicit paragraph break)
+// - Letter header lines: "Present", "Ref:", date, "Dear", "Private & Confidential"
+// - Name line (with or without desensitization marker)
+// - Closing/signature: "Yours sincerely", "Curtis Ng", "Senior Partner", etc.
+// - "Accepted by:", "I understand", "Encl.", signature fields
+// - Sub-items starting with "- "
+// - Numbered list items: /^\d+\)\s/
 
-// --- Helpers ---
-function safeText(value, placeholder) {
-  if (value === undefined || value === null || value === "" || String(value) === "NaN" || String(value) === "undefined") {
-    return placeholder || "\u3010Please fill in\u3011";
-  }
-  return String(value);
+function isNewBlock(line) {
+  if (line === "") return true;
+  if (/^\d+\.\s/.test(line)) return true;
+  if (/^[a-z]\)\s/.test(line)) return true;
+  if (/^(SCHEDULE [12]|Schedule [12])$/.test(line)) return true;
+  if (/^(Professional Ethics Requirements|Processing of Personal Information)$/.test(line)) return true;
+  if (line === "[实习生姓名]" || line === "Present" || line.startsWith("Ref:")) return true;
+  if (/^\d{1,2}\s\w+ \d{4}$/.test(line)) return true;  // date like "24 June 2026"
+  if (line.startsWith("Dear ")) return true;
+  if (line === "Private & Confidential") return true;
+  if (line === "Yours sincerely" || line === "Curtis Ng" || line === "Senior Partner, Southern Region") return true;
+  if (line.startsWith("I understand and accept")) return true;
+  if (line.startsWith("Accepted by:")) return true;
+  if (line === "Chinese Name English Name") return true;
+  if (line.startsWith("ID#:") || line.startsWith("Contact number:") || line.startsWith("Email address:")) return true;
+  if (line.startsWith("Encl.")) return true;
+  if (line.startsWith("Schedule 1:") || line.startsWith("Schedule 2:")) return true;
+  if (line.startsWith("- ")) return true;
+  if (/^\d+\)\s/.test(line)) return true;
+  return false;
 }
 
-function bodyPara(text, opts = {}) {
+// Merge consecutive non-block lines into paragraphs
+const paragraphs = [];
+let buf = [];
+for (const line of clean) {
+  if (line === "") {
+    if (buf.length > 0) {
+      paragraphs.push(buf.join(" "));
+      buf = [];
+    }
+    paragraphs.push("");  // blank line as separator
+  } else if (isNewBlock(line)) {
+    if (buf.length > 0) {
+      paragraphs.push(buf.join(" "));
+      buf = [];
+    }
+    paragraphs.push(line);
+  } else {
+    buf.push(line);
+  }
+}
+if (buf.length > 0) paragraphs.push(buf.join(" "));
+
+// --- Step 3: Split into sections ---
+let mainParas = [];
+let sched1Paras = [];
+let sched2Paras = [];
+let current = "main";
+
+for (const p of paragraphs) {
+  if (p === "SCHEDULE 1" || p === "Schedule 1") { current = "s1"; continue; }
+  if (p === "SCHEDULE 2" || p === "Schedule 2") { current = "s2"; continue; }
+  if (current === "main") mainParas.push(p);
+  else if (current === "s1") sched1Paras.push(p);
+  else sched2Paras.push(p);
+}
+
+// --- Builders ---
+function body(text) {
   return new Paragraph({
     alignment: AlignmentType.JUSTIFIED,
     indent: { firstLine: INDENT_FIRST },
-    spacing: { line: LINE_SPACING, after: 60 },
-    children: [new TextRun({
-      text,
-      size: SIZE_BODY,
-      color: COLOR_BLACK,
-      font: { ascii: FONT_BODY_EN, eastAsia: FONT_BODY_CN },
-      ...opts,
-    })],
+    spacing: { line: LINE_SPACING, after: 80 },
+    children: [new TextRun({ text, size: SIZE_BODY, color: COLOR_BLACK,
+      font: { ascii: FONT_BODY_EN, eastAsia: FONT_BODY_CN } })],
   });
 }
 
-function headingPara(text) {
+function heading(text) {
+  return new Paragraph({
+    spacing: { before: 180, after: 80, line: LINE_SPACING },
+    children: [new TextRun({ text, size: SIZE_HEADING, bold: true, color: COLOR_BLACK,
+      font: { ascii: FONT_HEADING_EN, eastAsia: FONT_HEADING_CN } })],
+  });
+}
+
+function left(text, opts = {}) {
   return new Paragraph({
     alignment: AlignmentType.LEFT,
-    spacing: { before: 200, after: 80, line: LINE_SPACING },
-    children: [new TextRun({
-      text,
-      size: SIZE_HEADING,
-      bold: true,
-      color: COLOR_BLACK,
-      font: { ascii: FONT_HEADING_EN, eastAsia: FONT_HEADING_CN },
-    })],
+    spacing: { line: LINE_SPACING, after: opts.after !== undefined ? opts.after : 60 },
+    children: [new TextRun({ text, size: SIZE_BODY, color: COLOR_BLACK,
+      font: { ascii: FONT_BODY_EN, eastAsia: FONT_BODY_CN }, ...opts })],
   });
 }
 
-function emptyLine() {
+function right(text) {
+  return new Paragraph({
+    alignment: AlignmentType.RIGHT,
+    spacing: { line: LINE_SPACING },
+    children: [new TextRun({ text, size: SIZE_BODY, color: COLOR_BLACK,
+      font: { ascii: FONT_BODY_EN, eastAsia: FONT_BODY_CN } })],
+  });
+}
+
+function center(text, size = SIZE_TITLE) {
+  return new Paragraph({
+    alignment: AlignmentType.CENTER,
+    spacing: { line: Math.ceil(22 * 23), lineRule: "atLeast" },
+    children: [new TextRun({ text, size, bold: true, color: COLOR_BLACK,
+      font: { ascii: FONT_HEADING_EN, eastAsia: FONT_HEADING_CN } })],
+  });
+}
+
+function blank() {
   return new Paragraph({
     spacing: { line: LINE_SPACING },
     children: [new TextRun({ text: "", size: SIZE_BODY })],
   });
 }
 
-function rightAligned(text, bold = false) {
-  return new Paragraph({
-    alignment: AlignmentType.RIGHT,
-    spacing: { line: LINE_SPACING },
-    children: [new TextRun({
-      text,
-      size: SIZE_BODY,
-      bold,
-      color: COLOR_BLACK,
-      font: { ascii: FONT_BODY_EN, eastAsia: FONT_BODY_CN },
-    })],
-  });
-}
-
-function leftPara(text, opts = {}) {
-  return new Paragraph({
-    alignment: AlignmentType.LEFT,
-    spacing: { line: LINE_SPACING, after: 60 },
-    children: [new TextRun({
-      text,
-      size: SIZE_BODY,
-      color: COLOR_BLACK,
-      font: { ascii: FONT_BODY_EN, eastAsia: FONT_BODY_CN },
-      ...opts,
-    })],
-  });
-}
-
-function centerBold(text, size = SIZE_TITLE) {
+function scheduleTitle(text) {
   return new Paragraph({
     alignment: AlignmentType.CENTER,
-    spacing: { line: Math.ceil(22 * 23), lineRule: "atLeast" },  // Rule 8: prevent clipping
-    children: [new TextRun({
-      text,
-      size,
-      bold: true,
-      color: COLOR_BLACK,
-      font: { ascii: FONT_HEADING_EN, eastAsia: FONT_HEADING_CN },
-    })],
+    spacing: { before: 200, after: 120, line: Math.ceil(18 * 23), lineRule: "atLeast" },
+    children: [new TextRun({ text, size: 36, bold: true, color: COLOR_BLACK,
+      font: { ascii: FONT_HEADING_EN, eastAsia: FONT_HEADING_CN } })],
   });
 }
 
-// --- Build document body children ---
-const children = [];
+// --- Build document ---
+const docChildren = [];
 
 // Title
-children.push(centerBold("INTERNSHIP OFFER LETTER", 44));
-children.push(emptyLine());
-children.push(leftPara("Private & Confidential"));
-children.push(emptyLine());
+docChildren.push(center("INTERNSHIP OFFER LETTER", 44));
+docChildren.push(blank());
 
-// --- Process main body lines ---
-// The main body starts with the letter content
-// We need to handle the letter header, body clauses, and signature
+// --- Process main paragraphs ---
+for (const p of mainParas) {
+  if (p === "") { docChildren.push(blank()); continue; }
 
-function processMainBody(lines) {
-  const result = [];
-  let inSignature = false;
+  // Letter header / special lines
+  if (p === "[实习生姓名]") { docChildren.push(left(p)); continue; }
+  if (p === "Private & Confidential") { docChildren.push(left(p)); continue; }
+  if (p === "Present") { docChildren.push(left(p)); continue; }
+  if (p.startsWith("Ref:")) { docChildren.push(left(p)); continue; }
+  if (p.startsWith("Dear ")) { docChildren.push(left(p)); continue; }
+  if (/^\d{1,2}\s\w+\s\d{4}$/.test(p)) { docChildren.push(left(p)); continue; }
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line === "") {
-      result.push(emptyLine());
-      continue;
-    }
+  // Signature lines
+  if (p === "Yours sincerely") { docChildren.push(blank()); docChildren.push(right(p)); continue; }
+  if (p === "Curtis Ng") { docChildren.push(right(p)); continue; }
+  if (p === "Senior Partner, Southern Region") { docChildren.push(right(p)); continue; }
+  if (p.startsWith("I understand and accept")) { docChildren.push(blank()); docChildren.push(body(p)); continue; }
 
-    // Detect signature area
-    if (line.startsWith("Yours sincerely") || line === "Yours sincerely") {
-      inSignature = true;
-    }
-
-    // Detect the "Accepted by" signature block
-    if (line.startsWith("Accepted by:")) {
-      result.push(emptyLine());
-      result.push(headingPara("SIGNATURE"));
-      result.push(leftPara(line));
-      continue;
-    }
-
-    // Detect signature name line
-    if (line === "Chinese Name English Name") {
-      result.push(leftPara(line));
-      continue;
-    }
-
-    // ID, contact, email lines
-    if (line.startsWith("ID#:") || line.startsWith("Contact number:") || line.startsWith("Email address:")) {
-      result.push(leftPara(line));
-      continue;
-    }
-
-    // Encl. line
-    if (line.startsWith("Encl.")) {
-      result.push(emptyLine());
-      result.push(leftPara(line));
-      continue;
-    }
-
-    // Signature block
-    if (inSignature) {
-      if (line === "Curtis Ng" || line === "Senior Partner, Southern Region") {
-        result.push(rightAligned(line, line === "Curtis Ng"));
-        continue;
-      }
-      if (line.startsWith("I understand and accept")) {
-        result.push(emptyLine());
-        result.push(bodyPara(line));
-        continue;
-      }
-    }
-
-    // Clause headings (number + period)
-    if (/^\d+\.\s/.test(line)) {
-      result.push(headingPara(line));
-      continue;
-    }
-
-    // Letter sub-clauses a), b), c), etc.
-    if (/^[a-z]\)\s/.test(line)) {
-      result.push(bodyPara(line));
-      continue;
-    }
-
-    // Letter header lines (date, ref, dear)
-    if (line === "Present" || line.startsWith("Ref:") || line.startsWith("24 June") || line.startsWith("Dear ")) {
-      result.push(leftPara(line));
-      continue;
-    }
-
-    // The initial confidential + name block
-    if (line === "Private & Confidential") {
-      continue; // already added above
-    }
-
-    // Addressee name (standalone)
-    if (line === "[实习生姓名]") {
-      result.push(leftPara(line));
-      continue;
-    }
-
-    // Regular body text
-    result.push(bodyPara(line));
+  // Signature block fields
+  if (p.startsWith("Accepted by:")) { docChildren.push(blank()); docChildren.push(left(p)); continue; }
+  if (p === "Chinese Name English Name") { docChildren.push(left(p)); continue; }
+  if (p.startsWith("ID#:") || p.startsWith("Contact number:") || p.startsWith("Email address:")) {
+    docChildren.push(left(p)); continue;
   }
 
-  return result;
+  // Encl.
+  if (p.startsWith("Encl.")) { docChildren.push(blank()); docChildren.push(left(p, { italics: true })); continue; }
+
+  // Encl. schedule listing
+  if (p.startsWith("Schedule 1:") || p.startsWith("Schedule 2:")) {
+    docChildren.push(left(p, { italics: true })); continue;
+  }
+
+  // Clause headings
+  if (/^\d+\.\s/.test(p)) { docChildren.push(heading(p)); continue; }
+
+  // Sub-clauses a), b), etc.
+  if (/^[a-z]\)\s/.test(p)) { docChildren.push(body(p)); continue; }
+
+  // Default: body paragraph
+  docChildren.push(body(p));
 }
 
-// Process main body
-const mainChildren = processMainBody(mainBody);
-children.push(...mainChildren);
-
 // --- Schedule 1 ---
-children.push(new Paragraph({ children: [new PageBreak()] }));
-children.push(centerBold("SCHEDULE 1", 36));
-children.push(emptyLine());
-children.push(headingPara("Professional Ethics Requirements"));
-children.push(emptyLine());
+docChildren.push(new Paragraph({ children: [new PageBreak()] }));
+docChildren.push(scheduleTitle("SCHEDULE 1"));
+docChildren.push(blank());
 
-for (const line of schedule1) {
-  if (line === "SCHEDULE 1" || line === "Professional Ethics Requirements") continue;
-  if (line === "") {
-    children.push(emptyLine());
+for (const p of sched1Paras) {
+  if (p === "") { docChildren.push(blank()); continue; }
+  if (p === "Professional Ethics Requirements") {
+    docChildren.push(heading(p));
+    docChildren.push(blank());
     continue;
   }
-  if (/^\d+\.\s/.test(line) || /^[a-z]\)\s/.test(line)) {
-    children.push(headingPara(line));
-    continue;
-  }
-  // Sub-items for schedule lists
-  if (line.startsWith("- ")) {
-    children.push(bodyPara(line));
-    continue;
-  }
-  children.push(bodyPara(line));
+  if (/^\d+\.\s/.test(p)) { docChildren.push(heading(p)); continue; }
+  if (/^[a-z]\)\s/.test(p)) { docChildren.push(body(p)); continue; }
+  if (p.startsWith("- ")) { docChildren.push(body(p)); continue; }
+
+  // "Your internship is subject to..." - first paragraph after heading
+  docChildren.push(body(p));
 }
 
 // --- Schedule 2 ---
-children.push(new Paragraph({ children: [new PageBreak()] }));
-children.push(centerBold("SCHEDULE 2", 36));
-children.push(emptyLine());
-children.push(headingPara("Processing of Personal Information"));
-children.push(emptyLine());
+docChildren.push(new Paragraph({ children: [new PageBreak()] }));
+docChildren.push(scheduleTitle("SCHEDULE 2"));
+docChildren.push(blank());
 
-for (const line of schedule2) {
-  if (line === "SCHEDULE 2" || line === "Processing of Personal Information") continue;
-  if (line === "") {
-    children.push(emptyLine());
+for (const p of sched2Paras) {
+  if (p === "") { docChildren.push(blank()); continue; }
+  if (p === "Processing of Personal Information") {
+    docChildren.push(heading(p));
+    docChildren.push(blank());
     continue;
   }
-  // Numbered items like "1) Name,"
-  if (/^\d+\)\s/.test(line)) {
-    children.push(bodyPara(line));
-    continue;
-  }
-  if (/^[a-z]\)\s/.test(line)) {
-    children.push(headingPara(line));
-    continue;
-  }
-  children.push(bodyPara(line));
+  if (/^[a-z]\)\s/.test(p)) { docChildren.push(body(p)); continue; }
+  if (/^\d+\)\s/.test(p)) { docChildren.push(body(p)); continue; }
+  docChildren.push(body(p));
 }
 
-// --- Build Document ---
+// --- Assemble Document ---
 const doc = new Document({
   styles: {
     default: {
@@ -323,9 +260,7 @@ const doc = new Document({
           size: SIZE_BODY,
           color: COLOR_BLACK,
         },
-        paragraph: {
-          spacing: { line: LINE_SPACING },
-        },
+        paragraph: { spacing: { line: LINE_SPACING } },
       },
     },
   },
@@ -341,14 +276,12 @@ const doc = new Document({
         children: [
           new Paragraph({
             alignment: AlignmentType.CENTER,
-            children: [
-              new TextRun({ children: [PageNumber.CURRENT], size: 18, color: "888888" }),
-            ],
+            children: [new TextRun({ children: [PageNumber.CURRENT], size: 18, color: "888888" })],
           }),
         ],
       }),
     },
-    children,
+    children: docChildren,
   }],
 });
 
@@ -356,9 +289,5 @@ const doc = new Document({
 const outPath = "D:/Dev/projects/ai_intro_final/曾可涵_24314008_合同审查AI助手/01_合同文本/原始合同或协议_已脱敏.docx";
 Packer.toBuffer(doc).then(buf => {
   fs.writeFileSync(outPath, buf);
-  console.log("DOCX saved to:", outPath);
-  console.log("Sections: mainBody", mainBody.length, "lines, schedule1:", schedule1.length, "schedule2:", schedule2.length);
-}).catch(err => {
-  console.error("Error:", err);
-  process.exit(1);
-});
+  console.log("DOCX saved:", outPath);
+}).catch(err => { console.error(err); process.exit(1); });
