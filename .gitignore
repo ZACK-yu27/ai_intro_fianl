@@ -10,8 +10,8 @@ __pycache__/
 *.pyo
 *.egg-info/
 
-# Agent configs
-.agents/
+# Agent configs (skills are project assets, tracked)
+# .agents/
 
 # OS
 .DS_Store
