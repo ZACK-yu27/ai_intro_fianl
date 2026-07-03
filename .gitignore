@@ -1,0 +1,18 @@
+# Work drafts
+_work/
+
+# Temp files
+tmp/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# Agent configs
+.agents/
+
+# OS
+.DS_Store
+Thumbs.db
